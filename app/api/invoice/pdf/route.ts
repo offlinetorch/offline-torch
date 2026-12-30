@@ -5,6 +5,8 @@ import { actorOf, getMaster, getVisibleInvoice } from '@/lib/invoices';
 import { displayItems, paymentBreakdown } from '@/lib/invoiceTax';
 import { dataUriToBuffer, fitBox, imageSize } from '@/lib/imageSize';
 import { BANK_LINES } from '@/lib/invoiceBank';
+import { qrOf } from '@/lib/labelPdf';
+import { encodeVerify, maskName, VERIFY_BASE } from '@/lib/docVerify';
 import jsPDF from 'jspdf';
 
 // ── Colours ───────────────────────────────────────────────────────────────────
@@ -106,6 +108,39 @@ function parseBoolField(val: any): boolean {
   return false;
 }
 
+// QR cek keaslian (vektor) di tengah paling bawah halaman terakhir.
+function drawVerifyQr(doc: jsPDF, url: string) {
+  const { n, rects } = qrOf(url);
+  // Kecil, tapi membesar bila isinya banyak supaya tetap terbaca dari kertas.
+  const size = Math.min(30, Math.max(20, n * 0.34));
+  const x = (210 - size) / 2;
+  const y = 297 - 9 - size;
+  const mod = size / n;
+  doc.setFillColor(0, 0, 0);
+  for (const r of rects) doc.rect(x + r.x * mod, y + r.y * mod, r.w * mod + 0.01, mod + 0.01, 'F');
+  setTextCol(doc, TEXT_GRAY);
+  setFont(doc, 'normal');
+  doc.setFontSize(6.5);
+  doc.text('Scan to verify authenticity', x + size / 2, y + size + 3.5, { align: 'center' });
+}
+
+// Watermark "UNPAID" kecil berulang di semua halaman (quotation belum dibayar).
+function drawUnpaidWatermark(pdf: jsPDF) {
+  const doc = pdf as any; // saveGraphicsState/setGState tidak ada di tipe bawaan jsPDF
+  for (let page = 1; page <= doc.getNumberOfPages(); page++) {
+    doc.setPage(page);
+    doc.saveGraphicsState();
+    doc.setGState(new doc.GState({ opacity: 0.13 }));
+    doc.setTextColor(185, 28, 28);
+    setFont(pdf, 'bold');
+    doc.setFontSize(13);
+    for (let row = 0, y = 14; y < 305; row++, y += 24) {
+      for (let x = (row % 2) * 19 - 4; x < 210; x += 38) doc.text('UNPAID', x, y, { angle: 35 });
+    }
+    doc.restoreGraphicsState();
+  }
+}
+
 async function handlePOST(request: NextRequest) {
   try {
     const { invoice_id } = await request.json();
@@ -144,12 +179,16 @@ async function handlePOST(request: NextRequest) {
     let y        = 14;
 
     // ── HEADER ────────────────────────────────────────────────────────────────
-    const logoW = 26;
-    const logoH = 18;
+    const logoW = 34;
+    const logoH = 23;
 
     if (headerImg) {
       try {
-        doc.addImage(headerImg, 'PNG', margin - 2, y - 1, logoW, logoH);
+        // Rasio asli logo dipertahankan supaya tidak gepeng saat diperbesar.
+        const buf = dataUriToBuffer(headerImg);
+        const dim = buf ? imageSize(buf) : null;
+        const fit = dim ? fitBox(dim.width, dim.height, logoW, logoH) : { w: logoW, h: logoH };
+        doc.addImage(headerImg, 'PNG', margin - 2, y - 1 + (logoH - fit.h) / 2, fit.w, fit.h);
       } catch {}
     } else {
       setFill(doc, '#e8eef8');
@@ -162,7 +201,7 @@ async function handlePOST(request: NextRequest) {
       doc.text('LOGO', margin + logoW / 2, y + logoH / 2 + 2, { align: 'center' });
     }
 
-    const companyX    = margin + logoW + 3;
+    const companyX    = margin + logoW - 5; // berkas logo punya tepi kosong, teks dirapatkan
     const companyMaxW = W - margin - companyX - 44;
 
     setTextCol(doc, NAVY);
@@ -193,7 +232,7 @@ async function handlePOST(request: NextRequest) {
       doc.text(`#${String(invoice.invoice_number).replace(/^#+/, '')}`, W - margin, y + 16, { align: 'right' });
     }
 
-    y += logoH + 7;
+    y += logoH - 1;
 
     setDrawCol(doc, NAVY_MID);
     doc.setLineWidth(0.5);
@@ -415,7 +454,8 @@ async function handlePOST(request: NextRequest) {
         const dim = buf ? imageSize(buf) : null;
         const fit = dim ? fitBox(dim.width, dim.height, 60, 30) : { w: 40, h: 25 };
         const format = signImg.includes('data:image/png') ? 'PNG' : 'JPEG';
-        doc.addImage(signImg, format, margin, sigY + 1, fit.w, fit.h, undefined, 'FAST');
+        // Berkas cap punya tepi kosong lebar di kiri: digeser supaya capnya sejajar dengan "Mengetahui,".
+        doc.addImage(signImg, format, margin - 12, sigY + 1, fit.w, fit.h, undefined, 'FAST');
         imgH = Math.max(24, fit.h + 4); // ruang untuk nama di bawah gambar
       } catch {
         // gagal load gambar, ruang tetap tersedia
@@ -453,6 +493,18 @@ async function handlePOST(request: NextRequest) {
       doc.setFontSize(8);
       setTextCol(doc, TEXT_DARK);
       doc.text(sigPicName, rightX, namY + 5, { align: 'right' });
+    }
+
+    if (isQuotation) {
+      const pay = paymentBreakdown(invoice);
+      const token = encodeVerify({
+        id: String(invoice_id), type: docType, number: String(invoice.invoice_number || ''), date: String(invoice.invoice_date || ''),
+        customer: maskName(invoice.customer_name),
+        subtotal: Number(invoice.subtotal) || 0, tax: hasPPN ? Number(invoice.tax_amount) || 0 : 0, total: pay.net,
+        items: items.map((i) => [i.product_name || '', Number(i.qty) || 0, Number(i.unit_price) || 0, Number(i.total_price) || Number(i.qty) * Number(i.unit_price)]),
+      });
+      drawVerifyQr(doc, VERIFY_BASE + token);
+      drawUnpaidWatermark(doc);
     }
 
     // ── Output ────────────────────────────────────────────────────────────────

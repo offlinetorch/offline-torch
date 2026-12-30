@@ -207,8 +207,8 @@ async function handlePOST(request: NextRequest) {
 
     // ── HEADER: logo kiri | doc label kanan ───────────────────────────────────
     // Kolom kiri: logo + info perusahaan
-    const logoH_emu  = 685800;  // ≈ 18 mm dalam EMU (1mm = 36000 EMU)
-    const logoW_emu  = 952500;  // ≈ 26 mm
+    const logoH_emu  = 876300;  // ≈ 23 mm dalam EMU (1mm = 36000 EMU)
+    const logoW_emu  = 1219200; // ≈ 32 mm
     const LEFT_COL   = PAGE_WIDTH - 3200;
     const RIGHT_COL  = 3200;
 
