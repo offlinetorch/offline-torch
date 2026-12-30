@@ -1,11 +1,11 @@
 import { timed } from "@/lib/cpuStats";
 import { NextRequest, NextResponse } from "next/server";
-import { publishCatalogPdf, blobConfigured } from "@/lib/catalogBlob";
+import { publishCatalogPdf, blobConfigured, latestCatalogBlob } from "@/lib/catalogBlob";
 import { bumpCatalogVersion, catalogPdfPath, getCatalogMeta, CATALOG_KEYS } from "@/lib/catalogVersion";
 import { CATALOG_CONFIGS } from "@/lib/catalogs";
 import { generateCatalogBuffer } from "@/lib/onlineCatalogPdf";
 import { JASTIPER_KEY, loadJastiperCatalog } from "@/lib/jastiperCatalog";
-import { isCatalogFresh } from "@/lib/catalogFresh";
+import { isCatalogFresh, CATALOG_FRESH_MS } from "@/lib/catalogFresh";
 import { SHIPPER_KEY, loadShipperCatalog } from "@/lib/shipperCatalog";
 import { BULK_KEY, loadBulkCatalog } from "@/lib/bulkCatalog";
 import { publishCatalogJson } from "@/lib/catalogBlob";
@@ -23,11 +23,17 @@ async function handleGET(request: NextRequest) {
   }
   const origin = new URL(request.url).origin;
   const results: Record<string, number | string> = {};
-  const meta = await getCatalogMeta();
+  // null = Neon mati; kesegaran PDF lalu dinilai dari waktu unggah di Blob.
+  const meta = await getCatalogMeta().catch(() => null);
   for (const key of CATALOG_KEYS) {
     try {
       // Cadangan saja: dilewati bila katalog sudah diperbarui (GitHub Actions / tombol Refresh) — lihat lib/catalogFresh.ts.
-      if (isCatalogFresh(meta[key])) { results[key] = "dilewati (masih baru)"; continue; }
+      let fresh = isCatalogFresh(meta?.[key]);
+      if (!meta && blobConfigured()) {
+        const latest = await latestCatalogBlob(key);
+        fresh = !!latest && Date.now() - latest.uploadedAt.getTime() < CATALOG_FRESH_MS;
+      }
+      if (fresh) { results[key] = "dilewati (masih baru)"; continue; }
 
       if (blobConfigured()) {
         const buffer = await generateCatalogBuffer(CATALOG_CONFIGS[key]);
@@ -47,7 +53,9 @@ async function handleGET(request: NextRequest) {
   // Katalog Jastiper, Shipper & Bulk (JSON saja, ringan): aturan cadangan yang sama.
   for (const [key, load] of [[JASTIPER_KEY, loadJastiperCatalog], [SHIPPER_KEY, loadShipperCatalog], [BULK_KEY, loadBulkCatalog]] as const) {
   try {
-    if (isCatalogFresh(meta[key])) results[key] = "dilewati (masih baru)";
+    // JSON ini tidak dibaca halaman publik, jadi tidak perlu dibuat ulang selama Neon mati.
+    if (!meta) results[key] = "dilewati (Neon tidak tersedia)";
+    else if (isCatalogFresh(meta[key])) results[key] = "dilewati (masih baru)";
     else if (!blobConfigured()) results[key] = "Blob belum terhubung";
     else {
       const data = await load();

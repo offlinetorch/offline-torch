@@ -85,14 +85,15 @@ export async function generateCatalogResponse(request: Request, cfg: CatalogConf
   const download = reqUrl.searchParams.get("download") === "1";
   // Hanya versi terbaru yang dilayani (dan di-cache lama); link lama/tanpa ?v=
   // diarahkan ke versi sekarang.
-  const state = await getCatalogState(cfg.key);
-  if (reqUrl.searchParams.get("v") !== state.version) {
+  // Neon mati → state null: PDF dibuat langsung dari spreadsheet, tanpa versi.
+  const state = await getCatalogState(cfg.key).catch(() => null);
+  if (state && reqUrl.searchParams.get("v") !== state.version) {
     reqUrl.searchParams.set("v", state.version);
     return NextResponse.redirect(reqUrl, { status: 307, headers: { "Cache-Control": "no-store" } });
   }
 
   // PDF sudah dibuat (browser Super Admin / cron) dan tersimpan di Blob → arahkan ke sana, tanpa CPU.
-  if (state.blob_url) {
+  if (state?.blob_url) {
     const to = download ? `${state.blob_url}${state.blob_url.includes("?") ? "&" : "?"}download=1` : state.blob_url;
     return NextResponse.redirect(to, { status: 307, headers: { "Cache-Control": "public, s-maxage=3600" } });
   }
@@ -111,7 +112,8 @@ export async function generateCatalogResponse(request: Request, cfg: CatalogConf
       headers: {
         "Content-Type": "application/pdf",
         "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${cfg.filename}"`,
-        "Cache-Control": "public, s-maxage=31536000, max-age=3600",
+        // Tanpa versi (Neon mati) cache CDN cukup 1 jam, supaya harga tidak tertahan lama.
+        "Cache-Control": `public, s-maxage=${state ? 31536000 : 3600}, max-age=3600`,
       },
     });
   } catch (error) {

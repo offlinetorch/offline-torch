@@ -28,7 +28,7 @@ async function main() {
   // Jadwal kedua di hari yang sama tidak perlu membuat ulang bila yang pertama baru sukses
   // (hanya untuk run terjadwal; run manual / dry run selalu jalan).
   const freshHours = Number(process.env.SKIP_IF_FRESH_HOURS || 5);
-  const meta = !dry && process.env.GITHUB_EVENT_NAME === "schedule" ? await getCatalogMeta() : null;
+  const meta = !dry && process.env.GITHUB_EVENT_NAME === "schedule" ? await getCatalogMeta().catch(() => null) : null;
 
   let failed = 0;
   for (const key of keys) {
